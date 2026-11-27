@@ -234,7 +234,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 	}
 
 	eventErr := renderStreamEvent(c, fmt.Sprintf("event: %s\n", resp.Type))
-	dataErr := renderStreamEvent(c, fmt.Sprintf("data: %s\n", data))
+	dataErr := renderStreamEvent(c, fmt.Sprintf("data: %s", data))
 	return errors.Join(eventErr, dataErr, FlushWriter(c))
 }
 
