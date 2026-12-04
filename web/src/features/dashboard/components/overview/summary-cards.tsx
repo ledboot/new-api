@@ -23,7 +23,9 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StaggerContainer, StaggerItem } from '@/components/page-transition'
+import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
 import type { QuotaDataItem } from '@/features/dashboard/types'
@@ -121,18 +123,28 @@ function getHealthLevel(remainQuota: number, recentUsage: number): HealthLevel {
 
 const HEALTH_CONFIG: Record<
   HealthLevel,
-  { dotClass: string; labelKey: string }
+  {
+    variant: StatusVariant
+    iconTone: IconBadgeTone
+    valueClassName?: string
+    labelKey: string
+  }
 > = {
   healthy: {
-    dotClass: 'bg-success',
+    variant: 'success',
+    iconTone: 'success',
     labelKey: 'Healthy',
   },
   caution: {
-    dotClass: 'bg-warning',
+    variant: 'warning',
+    iconTone: 'warning',
+    valueClassName: 'text-warning',
     labelKey: 'Low balance',
   },
   critical: {
-    dotClass: 'bg-destructive',
+    variant: 'danger',
+    iconTone: 'destructive',
+    valueClassName: 'text-destructive',
     labelKey: 'Balance depleted',
   },
 }
@@ -294,64 +306,59 @@ export function SummaryCards() {
           </StaggerContainer>
         </div>
 
-        <div className='relative flex flex-col justify-between gap-3.5 overflow-hidden border-t border-white/10 bg-[#080d19] p-4 text-slate-100 sm:gap-4 sm:p-5 xl:border-t-0 xl:border-l'>
+        <div
+          data-slot='credit-remaining-panel'
+          className='border-border/75 bg-muted/20 text-card-foreground relative flex flex-col justify-between gap-3.5 overflow-hidden border-t p-4 sm:gap-4 sm:p-5 xl:border-t-0 xl:border-l'
+        >
           <div
             aria-hidden='true'
-            className='pointer-events-none absolute -top-16 -right-16 size-44 rounded-full bg-[radial-gradient(circle,rgba(56,189,248,0.22)_0%,transparent_70%)]'
+            className='pointer-events-none absolute -top-16 -right-16 size-44 rounded-full bg-[radial-gradient(circle,color-mix(in_oklch,var(--overview-accent-1)_12%,transparent)_0%,transparent_70%)]'
           />
           <div className='relative z-10 flex flex-col gap-2.5 sm:gap-3'>
-            <div className='flex items-center justify-between'>
-              <span className='font-mono text-[11px] font-medium tracking-wider text-slate-400 uppercase'>
+            <div className='flex items-center justify-between gap-2'>
+              <span className='text-muted-foreground font-mono text-[11px] font-medium tracking-wider uppercase'>
                 {t('Credit remaining')}
               </span>
-              <span className='inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2 py-0.5'>
-                <span
-                  className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
-                  aria-hidden='true'
-                />
-                <span className='text-[11px] font-medium text-slate-200'>
-                  {t(healthCfg.labelKey)}
-                </span>
-              </span>
+              <StatusBadge
+                label={t(healthCfg.labelKey)}
+                variant={healthCfg.variant}
+                size='sm'
+                showDot
+                copyable={false}
+              />
             </div>
 
-            <div className='font-mono text-2xl font-bold tracking-tight text-white sm:text-3xl'>
+            <div className='text-foreground font-mono text-2xl font-bold tracking-tight tabular-nums sm:text-3xl'>
               {formatQuota(remainQuota)}
             </div>
 
             <div className='grid grid-cols-2 gap-2'>
-              <div className='rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-2'>
-                <div className='flex items-center gap-1 text-[11px] leading-none font-medium text-slate-400'>
-                  <Flame
-                    className='size-3 shrink-0 text-sky-400'
-                    aria-hidden='true'
-                  />
+              <div className='border-border/65 bg-card/80 rounded-xl border px-2.5 py-2'>
+                <div className='text-muted-foreground flex items-center gap-1.5 text-[11px] leading-none font-medium'>
+                  <IconBadge tone='info' size='xs'>
+                    <Flame />
+                  </IconBadge>
                   <span className='truncate'>{t('Last 24h usage')}</span>
                 </div>
-                <div className='mt-1.5 truncate font-mono text-xs font-semibold text-white tabular-nums'>
+                <div className='text-foreground mt-1.5 truncate font-mono text-xs font-semibold tabular-nums'>
                   {formatQuota(recentUsage)}
                 </div>
               </div>
-              <div className='rounded-xl border border-white/[0.08] bg-white/[0.04] px-2.5 py-2'>
-                <div className='flex items-center gap-1 text-[11px] leading-none font-medium text-slate-400'>
-                  {runwayDays !== null && runwayDays < 3 ? (
-                    <TrendingDown
-                      className='size-3 shrink-0 text-amber-400'
-                      aria-hidden='true'
-                    />
-                  ) : (
-                    <ShieldCheck
-                      className='size-3 shrink-0 text-emerald-400'
-                      aria-hidden='true'
-                    />
-                  )}
+              <div className='border-border/65 bg-card/80 rounded-xl border px-2.5 py-2'>
+                <div className='text-muted-foreground flex items-center gap-1.5 text-[11px] leading-none font-medium'>
+                  <IconBadge tone={healthCfg.iconTone} size='xs'>
+                    {runwayDays !== null && runwayDays < 3 ? (
+                      <TrendingDown />
+                    ) : (
+                      <ShieldCheck />
+                    )}
+                  </IconBadge>
                   <span className='truncate'>{t('Runway')}</span>
                 </div>
                 <div
                   className={cn(
-                    'mt-1.5 truncate font-mono text-xs font-semibold text-white tabular-nums',
-                    healthLevel === 'critical' && 'text-rose-400',
-                    healthLevel === 'caution' && 'text-amber-300'
+                    'text-foreground mt-1.5 truncate font-mono text-xs font-semibold tabular-nums',
+                    healthCfg.valueClassName
                   )}
                 >
                   {runwayDisplay}
