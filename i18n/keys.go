@@ -120,6 +120,12 @@ const (
 	MsgChannelUpstreamUpdateRemovedModels   = "channel.upstream_update_removed_models"
 	MsgChannelUpstreamUpdateFailedChannels  = "channel.upstream_update_failed_channels"
 	MsgChannelUpstreamUpdateMoreOmitted     = "channel.upstream_update_more_omitted"
+
+	MsgOpenLuxAutoSalesNotifySubject     = "channel.openlux_auto_sales_subject"
+	MsgOpenLuxAutoSalesMissingKeySection = "channel.openlux_auto_sales_missing_key"
+	MsgOpenLuxAutoSalesPublishedSection  = "channel.openlux_auto_sales_published"
+	MsgOpenLuxAutoSalesTakedownSection   = "channel.openlux_auto_sales_takedown"
+	MsgOpenLuxAutoSalesNoticesSection    = "channel.openlux_auto_sales_notices"
 )
 
 // Website entry challenge.

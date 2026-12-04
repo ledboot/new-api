@@ -94,41 +94,9 @@ func buildOpenLuxSalesPlan(ctx context.Context, request openLuxSalesRequest) (mo
 				return plan, nil, nil, common.NewMessage("Group and top-up multipliers must be finite and non-negative")
 			}
 		}
-		groupRatio, err = billing_setting.RoundOpenLuxGroupRatio(groupRatio)
+		item, err := buildOpenLuxSaleGroupPlan(catalog, version, group, request.RatioUnit, selection.Multiplier, ratio, groupRatio, topupRatio)
 		if err != nil {
 			return plan, nil, nil, err
-		}
-		item := model.OpenLuxSalePlanGroup{Group: group, Multiplier: selection.Multiplier, SourceGroupRatio: ratio, GroupRatio: groupRatio, TopupRatio: topupRatio, SourceVersion: version, Models: map[string]billing_setting.OpenLuxSalePrice{}, SellingPrices: map[string]string{}, Excluded: map[string]string{}}
-		for _, candidate := range catalog.Models {
-			if !slices.Contains(candidate.Groups, group) {
-				continue
-			}
-			if len(candidate.Name) > 128 || strings.ContainsAny(candidate.Name, ",\r\n") {
-				return plan, nil, nil, common.NewMessage("OpenLux model metadata is invalid")
-			}
-			cost, err := openLuxPriceExpression(candidate, request.RatioUnit, ratio, 1)
-			if err != nil {
-				item.Excluded[candidate.Name] = err.Error()
-				continue
-			}
-			expression, err := openLuxPriceExpression(candidate, request.RatioUnit, 1, selection.Multiplier)
-			if err != nil {
-				return plan, nil, nil, err
-			}
-			rounded, err := billing_setting.OpenLuxPriceExpressions(expression, groupRatio)
-			if err != nil {
-				return plan, nil, nil, err
-			}
-			var inputLimit int64
-			if len(candidate.Steps) > 0 {
-				inputLimit = candidate.Steps[len(candidate.Steps)-1].Size
-			}
-			if inputLimit > 1<<53-1 {
-				item.Excluded[candidate.Name] = "The upstream pricing tier is incomplete"
-				continue
-			}
-			item.SellingPrices[candidate.Name] = rounded.SellingExpression
-			item.Models[candidate.Name] = billing_setting.OpenLuxSalePrice{Cost: cost, Expression: expression, InputTokenLimit: inputLimit}
 		}
 		if len(item.Models) == 0 {
 			return plan, nil, nil, common.NewMessage("No supported text or image models are available in a selected group")
@@ -145,6 +113,56 @@ func buildOpenLuxSalesPlan(ctx context.Context, request openLuxSalesRequest) (mo
 	}
 	_, metadata, vendors, err := openLuxMetadataFromCatalog(catalog, "zh")
 	return plan, metadata, vendors, err
+}
+
+func buildOpenLuxSaleGroupPlan(catalog *openLuxCatalog, version, group string, ratioUnit, multiplier, sourceRatio, groupRatio, topupRatio float64) (model.OpenLuxSalePlanGroup, error) {
+	roundedGroupRatio, err := billing_setting.RoundOpenLuxGroupRatio(groupRatio)
+	if err != nil {
+		return model.OpenLuxSalePlanGroup{}, err
+	}
+	item := model.OpenLuxSalePlanGroup{
+		Group:            group,
+		Multiplier:       multiplier,
+		SourceGroupRatio: sourceRatio,
+		GroupRatio:       roundedGroupRatio,
+		TopupRatio:       topupRatio,
+		SourceVersion:    version,
+		Models:           map[string]billing_setting.OpenLuxSalePrice{},
+		SellingPrices:    map[string]string{},
+		Excluded:         map[string]string{},
+	}
+	for _, candidate := range catalog.Models {
+		if !slices.Contains(candidate.Groups, group) {
+			continue
+		}
+		if len(candidate.Name) > 128 || strings.ContainsAny(candidate.Name, ",\r\n") {
+			return model.OpenLuxSalePlanGroup{}, common.NewMessage("OpenLux model metadata is invalid")
+		}
+		cost, err := openLuxPriceExpression(candidate, ratioUnit, sourceRatio, 1)
+		if err != nil {
+			item.Excluded[candidate.Name] = err.Error()
+			continue
+		}
+		expression, err := openLuxPriceExpression(candidate, ratioUnit, 1, multiplier)
+		if err != nil {
+			return model.OpenLuxSalePlanGroup{}, err
+		}
+		rounded, err := billing_setting.OpenLuxPriceExpressions(expression, roundedGroupRatio)
+		if err != nil {
+			return model.OpenLuxSalePlanGroup{}, err
+		}
+		var inputLimit int64
+		if len(candidate.Steps) > 0 {
+			inputLimit = candidate.Steps[len(candidate.Steps)-1].Size
+		}
+		if inputLimit > 1<<53-1 {
+			item.Excluded[candidate.Name] = "The upstream pricing tier is incomplete"
+			continue
+		}
+		item.SellingPrices[candidate.Name] = rounded.SellingExpression
+		item.Models[candidate.Name] = billing_setting.OpenLuxSalePrice{Cost: cost, Expression: expression, InputTokenLimit: inputLimit}
+	}
+	return item, nil
 }
 
 func openLuxSalesPreviewVersion(plan model.OpenLuxSalesPlan) string {

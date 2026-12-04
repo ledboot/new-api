@@ -12,6 +12,9 @@ import (
 // OpenLuxSnapshotOption is an internal source checkpoint, never a runtime setting.
 const OpenLuxSnapshotOption = "OpenLuxCatalogSnapshot"
 
+// OpenLuxAutoSalesStateOption stores incremental notice cursors and auto-sales state.
+const OpenLuxAutoSalesStateOption = "OpenLuxAutoSalesState"
+
 type openLuxModelEndpoints struct {
 	Types     []constant.EndpointType
 	Endpoints map[string]common.EndpointInfo
@@ -56,8 +59,16 @@ func loadOpenLuxModelEndpoints() (map[string]openLuxModelEndpoints, error) {
 }
 
 func LoadOpenLuxSnapshot() (string, error) {
+	return loadInternalOption(OpenLuxSnapshotOption)
+}
+
+func LoadOpenLuxAutoSalesState() (string, error) {
+	return loadInternalOption(OpenLuxAutoSalesStateOption)
+}
+
+func loadInternalOption(key string) (string, error) {
 	var option Option
-	err := DB.Where(&Option{Key: OpenLuxSnapshotOption}).First(&option).Error
+	err := DB.Where(&Option{Key: key}).First(&option).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil
 	}
@@ -68,6 +79,15 @@ func LoadOpenLuxSnapshot() (string, error) {
 // A failed fetch passes an empty snapshot, preserving the last successful data.
 // The existing options value column stores large source documents on all dialects.
 func FinishOpenLuxSync(taskID, runnerID, snapshot string, result any, runErr error) error {
+	return finishSystemTaskWithOption(taskID, runnerID, OpenLuxSnapshotOption, snapshot, result, runErr)
+}
+
+// FinishOpenLuxAutoSales atomically advances the auto-sales checkpoint and task history.
+func FinishOpenLuxAutoSales(taskID, runnerID, state string, result any, runErr error) error {
+	return finishSystemTaskWithOption(taskID, runnerID, OpenLuxAutoSalesStateOption, state, result, runErr)
+}
+
+func finishSystemTaskWithOption(taskID, runnerID, optionKey, optionValue string, result any, runErr error) error {
 	encoded, err := marshalSystemTaskJSON(result)
 	if err != nil {
 		return err
@@ -88,8 +108,8 @@ func FinishOpenLuxSync(taskID, runnerID, snapshot string, result any, runErr err
 		if updated.RowsAffected != 1 {
 			return ErrSystemTaskLockLost
 		}
-		if runErr == nil && snapshot != "" {
-			option := Option{Key: OpenLuxSnapshotOption, Value: snapshot}
+		if runErr == nil && optionValue != "" {
+			option := Option{Key: optionKey, Value: optionValue}
 			if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoUpdates: clause.AssignmentColumns([]string{"value"})}).Create(&option).Error; err != nil {
 				return err
 			}

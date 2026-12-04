@@ -40,6 +40,7 @@ export const STATIC_I18N_KEYS = [
   'Only supported text models configured on this channel are quoted. Other enabled channels serving the same model must be resolved first. Local user-group multipliers still apply.',
   'OpenLux account groups are unavailable',
   'OpenLux model {{model}}: invalid metadata',
+  'OpenLux notice & sales sync',
   'OpenLux price sync currently requires a channel without model mappings',
   'OpenLux prices changed; reload the source before previewing',
   'OpenLux pricing source',

@@ -346,3 +346,79 @@ it('opens the OpenLux source changes from task history without applying prices',
   expect(patch).not.toHaveBeenCalled()
   client.clear()
 })
+
+it('renders OpenLux auto-sales sync details including missing API key groups and notices', async () => {
+  vi.spyOn(api, 'get').mockImplementation(
+    async (_url, config?: ApiRequestConfig) => ({
+      data: {
+        success: true,
+        data:
+          config?.params?.scope === 'active'
+            ? []
+            : [
+                {
+                  ...task,
+                  type: 'openlux_auto_sales',
+                  result: {
+                    baseline: false,
+                    changed: true,
+                    multiplier: 1,
+                    group_factor: 1.25,
+                    published_groups_count: 1,
+                    published_groups: ['Azure-Gpt-3'],
+                    added_models_count: 1,
+                    added_models: ['gpt-6.3-nova'],
+                    updated_models_count: 1,
+                    updated_models: ['gemini-4-carbon'],
+                    removed_models_count: 1,
+                    removed_models: ['gpt-5.5'],
+                    disabled_groups_count: 1,
+                    disabled_groups: ['Aistudio-Gemini-2'],
+                    hidden_models_count: 1,
+                    hidden_models: ['gpt-5.5'],
+                    missing_key_count: 1,
+                    missing_key_groups: [
+                      {
+                        group: 'Claude-Max-1',
+                        source_group_ratio: 0.44118,
+                        models: ['claude-opus-5-6'],
+                      },
+                    ],
+                    new_notices_count: 1,
+                    new_notices: [
+                      {
+                        publish_date: '2026-12-02 16:00',
+                        content:
+                          '通知：新增模型 claude-opus-5-6 与 gpt-6.3-nova',
+                      },
+                    ],
+                  },
+                },
+              ],
+        total: 1,
+      },
+    })
+  )
+  const client = renderPanel()
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'View details' })
+  )
+  const details = await screen.findByRole('dialog', {
+    name: 'OpenLux notice & sales sync',
+  })
+  expect(within(details).getByText('OpenLux changes processed')).toBeVisible()
+  expect(
+    within(details).getByText(
+      'Selling price multiplier: 1x, original group multiplier × 1.25'
+    )
+  ).toBeVisible()
+  expect(
+    within(details).getByRole('region', { name: 'Groups missing an API key' })
+  ).toHaveTextContent('Claude-Max-1 (×0.44118): claude-opus-5-6')
+  expect(within(details).getByText('Azure-Gpt-3')).toBeVisible()
+  expect(within(details).getByText('Aistudio-Gemini-2')).toBeVisible()
+  expect(
+    within(details).getByText('通知：新增模型 claude-opus-5-6 与 gpt-6.3-nova')
+  ).toBeVisible()
+  client.clear()
+})

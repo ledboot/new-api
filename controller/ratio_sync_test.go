@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1371,6 +1373,367 @@ func TestOpenLuxPreflightUsesSelectedChannelBeforeMetadataInitialization(t *test
 				require.NoError(t, err)
 				assert.Equal(t, price.QuotaToPreConsume, settled.ActualQuotaAfterGroup)
 			}
+		})
+	}
+}
+
+func TestOpenLuxAutoSalesConfiguration(t *testing.T) {
+	handler := openLuxAutoSalesHandler{}
+	t.Setenv("OPENLUX_AUTO_SALES_ENABLED", "")
+	t.Setenv("OPENLUX_AUTO_SALES_INTERVAL_MINUTES", "")
+	t.Setenv("OPENLUX_AUTO_SALES_RATIO_UNIT", "")
+	t.Setenv("OPENLUX_AUTO_SALES_MULTIPLIER", "")
+	t.Setenv("OPENLUX_AUTO_SALES_GROUP_FACTOR", "")
+	assert.True(t, handler.Enabled())
+	assert.Equal(t, 30*time.Minute, handler.Interval())
+	cfg := loadOpenLuxAutoSalesConfig()
+	assert.Equal(t, 2.0, cfg.RatioUnit)
+	assert.Equal(t, 1.0, cfg.Multiplier)
+	assert.Equal(t, 1.25, cfg.GroupFactor)
+
+	t.Setenv("OPENLUX_AUTO_SALES_ENABLED", "false")
+	assert.False(t, handler.Enabled())
+	for _, minutes := range []string{"0", "-5", "10081"} {
+		t.Setenv("OPENLUX_AUTO_SALES_INTERVAL_MINUTES", minutes)
+		assert.Equal(t, 30*time.Minute, handler.Interval())
+	}
+	t.Setenv("OPENLUX_AUTO_SALES_INTERVAL_MINUTES", "15")
+	assert.Equal(t, 15*time.Minute, handler.Interval())
+
+	t.Setenv("OPENLUX_AUTO_SALES_MULTIPLIER", "0.5")
+	assert.Equal(t, 1.0, loadOpenLuxAutoSalesConfig().Multiplier)
+	t.Setenv("OPENLUX_AUTO_SALES_MULTIPLIER", "1.5")
+	t.Setenv("OPENLUX_AUTO_SALES_GROUP_FACTOR", "1.3")
+	cfg = loadOpenLuxAutoSalesConfig()
+	assert.Equal(t, 1.5, cfg.Multiplier)
+	assert.Equal(t, 1.3, cfg.GroupFactor)
+}
+
+func runOpenLuxAutoSalesTask(t *testing.T, ctx context.Context) *model.SystemTask {
+	t.Helper()
+	task, err := model.CreateSystemTask(model.SystemTaskTypeOpenLuxAutoSales, nil, nil)
+	require.NoError(t, err)
+	claimed, acquired, err := model.ClaimSystemTask(task.ID, task.Type, "openlux-auto-runner", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, acquired)
+	openLuxAutoSalesHandler{}.Run(ctx, claimed, "openlux-auto-runner")
+	saved, err := model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	return saved
+}
+
+func TestOpenLuxAutoSalesDatabaseMatrix(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	prevWorkerURL := system_setting.WorkerUrl
+	prevNotifyLimit := constant.NotifyLimitCount
+	prevCache, prevRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	fetch := system_setting.GetFetchSetting()
+	prevFetch := *fetch
+	t.Cleanup(func() {
+		system_setting.WorkerUrl = prevWorkerURL
+		constant.NotifyLimitCount = prevNotifyLimit
+		common.MemoryCacheEnabled, common.RedisEnabled = prevCache, prevRedis
+		*fetch = prevFetch
+	})
+
+	var notifyMu sync.Mutex
+	var notifications []service.WebhookPayload
+	webhookServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload service.WebhookPayload
+		if err := common.DecodeJson(r.Body, &payload); err == nil {
+			notifyMu.Lock()
+			notifications = append(notifications, payload)
+			notifyMu.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(webhookServer.Close)
+	system_setting.WorkerUrl = ""
+	fetch.EnableSSRFProtection = false
+	constant.NotifyLimitCount = 100
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
+
+	var (
+		upstreamMu sync.Mutex
+		notices    []openLuxAnnouncementItem
+		catalog    openLuxCatalog
+	)
+	openLuxTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		upstreamMu.Lock()
+		defer upstreamMu.Unlock()
+		if r.URL.Path == "/api/announcements" {
+			encoded, err := common.Marshal(map[string]any{
+				"success": true,
+				"data": map[string]any{
+					"enabled": true,
+					"items":   notices,
+					"total":   len(notices),
+				},
+			})
+			require.NoError(t, err)
+			_, _ = w.Write(encoded)
+			return
+		}
+		encoded, err := common.Marshal(catalog)
+		require.NoError(t, err)
+		_, _ = w.Write(encoded)
+	})
+
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			dsn := os.Getenv(dialect.env)
+			if dialect.env != "" && dsn == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, dsn)
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}, &model.User{}))
+			t.Cleanup(func() {
+				if connection, err := model.DB.DB(); err == nil {
+					_ = connection.Close()
+				}
+			})
+
+			savedSales, _ := common.Marshal(billing_setting.GetOpenLuxSales())
+			savedRatios, savedUsable := ratio_setting.GroupRatio2JSONString(), setting.UserUsableGroups2JSONString()
+			savedTopups := common.TopupGroupRatio2JSONString()
+			savedSpecial := ratio_setting.GroupGroupRatio2JSONString()
+			require.NoError(t, billing_setting.LoadOpenLuxSales("{}"))
+			t.Cleanup(func() {
+				require.NoError(t, billing_setting.LoadOpenLuxSales(string(savedSales)))
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(savedRatios))
+				require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(savedUsable))
+				require.NoError(t, common.UpdateTopupGroupRatioByJSONString(savedTopups))
+				require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(savedSpecial))
+			})
+
+			rootSetting, err := common.Marshal(dto.UserSetting{
+				NotifyType: dto.NotifyTypeWebhook,
+				WebhookUrl: webhookServer.URL + "/openlux",
+				Language:   "zhCN",
+			})
+			require.NoError(t, err)
+			root := model.User{
+				Username:    "root-auto-sales",
+				Password:    "fixture-hash",
+				Role:        common.RoleRootUser,
+				Status:      common.UserStatusEnabled,
+				Group:       "default",
+				Setting:     string(rootSetting),
+				AffCode:     "rootautosales",
+				AuthVersion: 1,
+			}
+			require.NoError(t, db.Create(&root).Error)
+
+			notifyMu.Lock()
+			notifications = nil
+			notifyMu.Unlock()
+
+			// Seed initial OpenLux catalog and pre-configured OpenLux sales groups (with saved API keys).
+			upstreamMu.Lock()
+			notices = []openLuxAnnouncementItem{
+				{Content: "历史通知：旧公告", PublishDate: "2026-11-30T08:00:00Z", Type: "info"},
+			}
+			catalog = openLuxCatalog{
+				Success: true,
+				Models: []openLuxModel{
+					{Name: "gpt-5.5", QuotaType: new(0), Ratio: new(2.0), Completion: new(4.0), Groups: []string{"Azure-Gpt-3"}, Endpoints: []string{"openai"}},
+					{Name: "gemini-4-carbon", QuotaType: new(0), Ratio: new(2.0), Completion: new(4.0), Groups: []string{"Azure-Gpt-3"}, Endpoints: []string{"gemini"}},
+					{Name: "gemini-2.5-flash", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Aistudio-Gemini-2"}, Endpoints: []string{"gemini"}},
+					{Name: "legacy-unowned", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Legacy-Group-1"}, Endpoints: []string{"openai"}},
+					{Name: "manual-paused-model", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Manual-Off-1"}, Endpoints: []string{"openai"}},
+				},
+				Groups: map[string]string{
+					"Azure-Gpt-3":       "Azure GPT 3",
+					"Aistudio-Gemini-2": "AI Studio Gemini 2",
+					"Legacy-Group-1":    "Legacy Group 1",
+					"Manual-Off-1":      "Manual Off 1",
+				},
+				Ratios: map[string]float64{
+					"Azure-Gpt-3":       0.2,
+					"Aistudio-Gemini-2": 0.1,
+					"Legacy-Group-1":    0.5,
+					"Manual-Off-1":      0.3,
+				},
+				Vendors: []openLuxVendor{{ID: 52, Name: "OpenAI"}},
+			}
+			upstreamMu.Unlock()
+
+			_, version, err := func() (*openLuxCatalog, string, error) {
+				cat, _, ver, fetchErr := fetchOpenLuxCatalog(context.Background())
+				return cat, ver, fetchErr
+			}()
+			require.NoError(t, err)
+			seedReq := openLuxSalesRequest{
+				Version:           version,
+				RatioUnit:         2,
+				KeyGroupConfirmed: true,
+				Groups: []openLuxSaleSelection{
+					{Group: "Azure-Gpt-3", Multiplier: 1.2, APIKey: "sk-azure-fixed"},
+					{Group: "Aistudio-Gemini-2", Multiplier: 1.2, APIKey: "sk-gemini-fixed"},
+					{Group: "Manual-Off-1", Multiplier: 1.2, APIKey: "sk-manual-fixed"},
+				},
+			}
+			seedPlan, seedMeta, seedVendors, err := buildOpenLuxSalesPlan(context.Background(), seedReq)
+			require.NoError(t, err)
+			seedChannels, err := model.PublishOpenLuxSales(seedPlan, map[string]string{
+				"Azure-Gpt-3":       "sk-azure-fixed",
+				"Aistudio-Gemini-2": "sk-gemini-fixed",
+				"Manual-Off-1":      "sk-manual-fixed",
+			}, seedMeta, seedVendors)
+			require.NoError(t, err)
+
+			// Manually disable Manual-Off-1 as an administrator; auto-sales must respect manual disable.
+			require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", seedChannels["Manual-Off-1"]).Update("status", common.ChannelStatusManuallyDisabled).Error)
+			unrelatedChannel := model.Channel{Name: "Local Direct", Key: "sk-local", Type: 1, Status: common.ChannelStatusEnabled, Models: "local-keep", Group: "default"}
+			require.NoError(t, unrelatedChannel.Insert())
+
+			// Run 1: Baseline aligns configured groups to multiplier=1 and group_ratio = source * 1.25 without historical missing-key spam.
+			task1 := runOpenLuxAutoSalesTask(t, context.Background())
+			require.Equal(t, model.SystemTaskStatusSucceeded, task1.Status, task1.Error)
+			var res1 openLuxAutoSalesResult
+			require.NoError(t, common.UnmarshalJsonStr(task1.Result, &res1))
+			assert.True(t, res1.Baseline)
+			assert.Equal(t, []string{"Aistudio-Gemini-2", "Azure-Gpt-3"}, res1.PublishedGroups)
+			assert.Zero(t, res1.MissingKeyCount, "existing unconfigured groups must not spam on baseline")
+			assert.Zero(t, res1.NewNoticesCount)
+			assert.Equal(t, 0.25, ratio_setting.GetGroupRatio("Azure-Gpt-3"))
+			assert.Equal(t, 0.125, ratio_setting.GetGroupRatio("Aistudio-Gemini-2"))
+			assert.Equal(t, 1.0, billing_setting.GetOpenLuxSales()["Azure-Gpt-3"].Multiplier)
+
+			// Internal state option must stay hidden from OptionMap and reject direct writes.
+			assert.Error(t, model.UpdateOption(model.OpenLuxAutoSalesStateOption, "{}"))
+			common.OptionMapRWMutex.RLock()
+			_, leaked := common.OptionMap[model.OpenLuxAutoSalesStateOption]
+			common.OptionMapRWMutex.RUnlock()
+			assert.False(t, leaked)
+
+			// Run 2: Idempotent no-op when upstream has not changed.
+			task2 := runOpenLuxAutoSalesTask(t, context.Background())
+			require.Equal(t, model.SystemTaskStatusSucceeded, task2.Status, task2.Error)
+			var res2 openLuxAutoSalesResult
+			require.NoError(t, common.UnmarshalJsonStr(task2.Result, &res2))
+			assert.False(t, res2.Baseline)
+			assert.False(t, res2.Changed)
+			assert.Zero(t, res2.PublishedGroupsCount)
+
+			// Run 3: Model takedown + whole group offline + price change + new model in configured & unconfigured groups + new system notice.
+			notifyMu.Lock()
+			notifications = nil
+			notifyMu.Unlock()
+
+			upstreamMu.Lock()
+			notices = []openLuxAnnouncementItem{
+				{
+					Content:     "通知：下架 gpt-5.5 及 Aistudio-Gemini-2 分组；上调 gemini-4-carbon 价格；新增 gpt-6.3-nova 与 claude-opus-5-6",
+					PublishDate: "2026-12-02T08:00:00Z",
+					Type:        "success",
+				},
+				{Content: "历史通知：旧公告", PublishDate: "2026-11-30T08:00:00Z", Type: "info"},
+			}
+			catalog = openLuxCatalog{
+				Success: true,
+				Models: []openLuxModel{
+					{Name: "gemini-4-carbon", QuotaType: new(0), Ratio: new(3.0), Completion: new(6.0), Groups: []string{"Azure-Gpt-3"}, Endpoints: []string{"gemini"}},
+					{Name: "gpt-6.3-nova", QuotaType: new(0), Ratio: new(2.5), Completion: new(5.0), Groups: []string{"Azure-Gpt-3", "Codex-New-1"}, Endpoints: []string{"openai"}},
+					{Name: "claude-opus-5-6", QuotaType: new(0), Ratio: new(4.0), Completion: new(8.0), Groups: []string{"Claude-Max-1"}, Endpoints: []string{"anthropic"}},
+					{Name: "legacy-unowned", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Legacy-Group-1"}, Endpoints: []string{"openai"}},
+					{Name: "manual-paused-model", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Manual-Off-1"}, Endpoints: []string{"openai"}},
+				},
+				Groups: map[string]string{
+					"Azure-Gpt-3":    "Azure GPT 3",
+					"Codex-New-1":    "Codex New 1",
+					"Claude-Max-1":   "Claude Max 1",
+					"Legacy-Group-1": "Legacy Group 1",
+					"Manual-Off-1":   "Manual Off 1",
+				},
+				Ratios: map[string]float64{
+					"Azure-Gpt-3":    0.4,
+					"Codex-New-1":    0.3,
+					"Claude-Max-1":   0.44118,
+					"Legacy-Group-1": 0.5,
+					"Manual-Off-1":   0.3,
+				},
+				Vendors: []openLuxVendor{{ID: 52, Name: "OpenAI"}},
+			}
+			upstreamMu.Unlock()
+
+			task3 := runOpenLuxAutoSalesTask(t, context.Background())
+			require.Equal(t, model.SystemTaskStatusSucceeded, task3.Status, task3.Error)
+			var res3 openLuxAutoSalesResult
+			require.NoError(t, common.UnmarshalJsonStr(task3.Result, &res3))
+			assert.True(t, res3.Changed)
+			assert.Equal(t, []string{"Azure-Gpt-3"}, res3.PublishedGroups)
+			assert.Equal(t, []string{"gpt-6.3-nova"}, res3.AddedModels)
+			assert.Equal(t, []string{"gemini-4-carbon"}, res3.UpdatedModels)
+			assert.Equal(t, []string{"gemini-2.5-flash", "gpt-5.5"}, res3.RemovedModels)
+			assert.Equal(t, []string{"Aistudio-Gemini-2"}, res3.DisabledGroups)
+			assert.Equal(t, []string{"gemini-2.5-flash", "gpt-5.5"}, res3.HiddenModels)
+			assert.Equal(t, 1, res3.NewNoticesCount)
+			require.Len(t, res3.MissingKeyGroups, 2)
+			assert.Equal(t, openLuxMissingKeyGroup{Group: "Claude-Max-1", SourceGroupRatio: 0.44118, Models: []string{"claude-opus-5-6"}}, res3.MissingKeyGroups[0])
+			assert.Equal(t, openLuxMissingKeyGroup{Group: "Codex-New-1", SourceGroupRatio: 0.3, Models: []string{"gpt-6.3-nova"}}, res3.MissingKeyGroups[1])
+
+			// Verify 1x markup and 1.25x group multiplier on Azure-Gpt-3 (0.4 * 1.25 = 0.5), preserving saved API key.
+			assert.Equal(t, 0.5, ratio_setting.GetGroupRatio("Azure-Gpt-3"))
+			var azureCh model.Channel
+			require.NoError(t, db.First(&azureCh, seedChannels["Azure-Gpt-3"]).Error)
+			assert.Equal(t, "sk-azure-fixed", azureCh.Key)
+			assert.Equal(t, "gemini-4-carbon,gpt-6.3-nova", azureCh.Models)
+			salePrice, chID, managed := billing_setting.GetOpenLuxSalePrice("Azure-Gpt-3", "gemini-4-carbon")
+			require.True(t, managed)
+			assert.Equal(t, azureCh.Id, chID)
+			assert.Contains(t, salePrice.Expression, "p * 6 + c * 36")
+
+			// Verify offline group disabled while preserving key, and retired models hidden.
+			var offlineCh model.Channel
+			require.NoError(t, db.First(&offlineCh, seedChannels["Aistudio-Gemini-2"]).Error)
+			assert.Equal(t, common.ChannelStatusManuallyDisabled, offlineCh.Status)
+			assert.Equal(t, "sk-gemini-fixed", offlineCh.Key)
+
+			var manualCh model.Channel
+			require.NoError(t, db.First(&manualCh, seedChannels["Manual-Off-1"]).Error)
+			assert.Equal(t, common.ChannelStatusManuallyDisabled, manualCh.Status)
+
+			var retiredMeta model.Model
+			require.NoError(t, db.Where("model_name = ?", "gpt-5.5").First(&retiredMeta).Error)
+			assert.Equal(t, 0, retiredMeta.Status)
+
+			var checkLocal model.Channel
+			require.NoError(t, db.First(&checkLocal, unrelatedChannel.Id).Error)
+			assert.Equal(t, "local-keep", checkLocal.Models)
+
+			// Verify Root received localized notification with missing API key groups and resale publication details.
+			notifyMu.Lock()
+			require.Len(t, notifications, 1)
+			sent := notifications[0]
+			notifyMu.Unlock()
+			assert.Equal(t, "OpenLux 自动同步与加价销售通知", sent.Title)
+			assert.Contains(t, sent.Content, "Claude-Max-1")
+			assert.Contains(t, sent.Content, "Codex-New-1")
+			assert.Contains(t, sent.Content, "售价倍率 1 倍，原倍率×1.25")
+			assert.Contains(t, sent.Content, "Azure-Gpt-3")
+
+			// Run 4: Temporary maintenance ends — Aistudio-Gemini-2 and gpt-5.5 return online and recover automatically.
+			upstreamMu.Lock()
+			catalog.Models = append(catalog.Models,
+				openLuxModel{Name: "gpt-5.5", QuotaType: new(0), Ratio: new(2.0), Completion: new(4.0), Groups: []string{"Azure-Gpt-3"}, Endpoints: []string{"openai"}},
+				openLuxModel{Name: "gemini-2.5-flash", QuotaType: new(0), Ratio: new(1.0), Completion: new(2.0), Groups: []string{"Aistudio-Gemini-2"}, Endpoints: []string{"gemini"}},
+			)
+			catalog.Groups["Aistudio-Gemini-2"] = "AI Studio Gemini 2"
+			catalog.Ratios["Aistudio-Gemini-2"] = 0.1
+			upstreamMu.Unlock()
+
+			task4 := runOpenLuxAutoSalesTask(t, context.Background())
+			require.Equal(t, model.SystemTaskStatusSucceeded, task4.Status, task4.Error)
+			require.NoError(t, db.First(&offlineCh, seedChannels["Aistudio-Gemini-2"]).Error)
+			assert.Equal(t, common.ChannelStatusEnabled, offlineCh.Status)
+			require.NoError(t, db.Where("model_name = ?", "gpt-5.5").First(&retiredMeta).Error)
+			assert.Equal(t, 1, retiredMeta.Status)
+			pricingList := model.GetPricing()
+			assert.True(t, slices.ContainsFunc(pricingList, func(p model.Pricing) bool { return p.ModelName == "gpt-5.5" }))
+			assert.True(t, slices.ContainsFunc(pricingList, func(p model.Pricing) bool { return p.ModelName == "gemini-2.5-flash" }))
 		})
 	}
 }

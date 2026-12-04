@@ -99,3 +99,8 @@ channel.upstream_update_failed_channels: "失敗管道 ID（顯示 {{.Shown}}/{{
 channel.upstream_update_more_omitted: "（其餘 {{.Count}} 個已省略）"
 
 channel.notify_scheduled_subject: "渠道「{{.Name}}」(#{{.Id}}) 外掛通知"
+channel.openlux_auto_sales_subject: "OpenLux 自動同步與加價銷售通知"
+channel.openlux_auto_sales_missing_key: "以下分組尚未設定 API Key（如需上架請前往 OpenLux 加價銷售設定固定分組金鑰）：\n{{.Items}}"
+channel.openlux_auto_sales_published: "已自動發布加價銷售（售價倍率 {{.Multiplier}} 倍，原倍率×{{.GroupFactor}}）：{{.Groups}}{{.Details}}"
+channel.openlux_auto_sales_takedown: "已執行模型/分組下架處理：\n{{.Items}}"
+channel.openlux_auto_sales_notices: "最新 OpenLux 系統通知：\n{{.Items}}"

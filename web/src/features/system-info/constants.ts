@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 // types fall back to their raw identifier so the panel never shows blank.
 export const SYSTEM_TASK_TYPE_LABEL: Record<string, string> = {
   openlux_sync: 'OpenLux source check',
+  openlux_auto_sales: 'OpenLux notice & sales sync',
   log_cleanup: 'Log cleanup',
   channel_test: 'Batch channel test',
   channel_balance: 'Batch balance update',

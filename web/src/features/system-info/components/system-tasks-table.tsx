@@ -167,8 +167,10 @@ export function SystemTasksTable(props: SystemTasksTableProps) {
                 className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
                 title={task.error || undefined}
               >
-                {task.type === 'openlux_sync' && task.status === 'succeeded' ? (
-                  <OpenLuxSyncDetails result={task.result} />
+                {(task.type === 'openlux_sync' ||
+                  task.type === 'openlux_auto_sales') &&
+                task.status === 'succeeded' ? (
+                  <OpenLuxSyncDetails type={task.type} result={task.result} />
                 ) : (
                   task.error || '-'
                 )}

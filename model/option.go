@@ -278,6 +278,9 @@ func validateOptionValue(key string, value string) error {
 	if key == billing_setting.OpenLuxSalesOption {
 		return common.NewMessage("Use the OpenLux sales workflow to update managed groups")
 	}
+	if key == OpenLuxSnapshotOption || key == OpenLuxAutoSalesStateOption {
+		return common.NewMessage("Use the OpenLux sales workflow to update managed groups")
+	}
 	if key == legacyAccessTokenRetireAtKey {
 		return errLegacyRetireAtReadOnly
 	}
@@ -428,7 +431,7 @@ func updateOptionMap(key string, value string) (err error) {
 	if key == billing_setting.OpenLuxSalesOption {
 		return billing_setting.LoadOpenLuxSales(value)
 	}
-	if key == OpenLuxSnapshotOption {
+	if key == OpenLuxSnapshotOption || key == OpenLuxAutoSalesStateOption {
 		return nil
 	}
 	if key == retiredThemeOptionKey || key == legacyAccessTokenRetireAtKey {
