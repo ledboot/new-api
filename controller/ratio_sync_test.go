@@ -1715,6 +1715,19 @@ func TestOpenLuxAutoSalesDatabaseMatrix(t *testing.T) {
 			assert.Contains(t, sent.Content, "售价倍率 1 倍，原倍率×1.25")
 			assert.Contains(t, sent.Content, "Azure-Gpt-3")
 
+			// Run 3b: Idempotent while Aistudio-Gemini-2 remains offline (no repeated takedown notifications).
+			task3Idle := runOpenLuxAutoSalesTask(t, context.Background())
+			require.Equal(t, model.SystemTaskStatusSucceeded, task3Idle.Status, task3Idle.Error)
+			var res3Idle openLuxAutoSalesResult
+			require.NoError(t, common.UnmarshalJsonStr(task3Idle.Result, &res3Idle))
+			assert.False(t, res3Idle.Changed)
+			assert.Zero(t, res3Idle.RemovedModelsCount)
+			assert.Zero(t, res3Idle.DisabledGroupsCount)
+			assert.Zero(t, res3Idle.HiddenModelsCount)
+			notifyMu.Lock()
+			assert.Len(t, notifications, 1)
+			notifyMu.Unlock()
+
 			// Run 4: Temporary maintenance ends — Aistudio-Gemini-2 and gpt-5.5 return online and recover automatically.
 			upstreamMu.Lock()
 			catalog.Models = append(catalog.Models,

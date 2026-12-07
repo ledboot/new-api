@@ -71,6 +71,47 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 		notifyType = dto.NotifyTypeEmail
 	}
 
+	var (
+		emailToUse    string
+		webhookURLStr string
+		barkURL       string
+		gotifyUrl     string
+		gotifyToken   string
+	)
+	switch notifyType {
+	case dto.NotifyTypeEmail:
+		// 优先使用设置中的通知邮箱，如果为空则使用用户的默认邮箱
+		emailToUse = userSetting.NotificationEmail
+		if emailToUse == "" {
+			emailToUse = userEmail
+		}
+		if emailToUse == "" {
+			common.SysLog(common.LogText("user %d has no email, skip sending email", userId))
+			return nil
+		}
+	case dto.NotifyTypeWebhook:
+		webhookURLStr = userSetting.WebhookUrl
+		if webhookURLStr == "" {
+			common.SysLog(common.LogText("user %d has no webhook url, skip sending webhook", userId))
+			return nil
+		}
+	case dto.NotifyTypeBark:
+		barkURL = userSetting.BarkUrl
+		if barkURL == "" {
+			common.SysLog(common.LogText("user %d has no bark url, skip sending bark", userId))
+			return nil
+		}
+	case dto.NotifyTypeGotify:
+		gotifyUrl = userSetting.GotifyUrl
+		gotifyToken = userSetting.GotifyToken
+		if gotifyUrl == "" || gotifyToken == "" {
+			common.SysLog(common.LogText("user %d has no gotify url or token, skip sending gotify", userId))
+			return nil
+		}
+	default:
+		return nil
+	}
+
 	// Check notification limit
 	canSend, err := CheckNotificationLimit(userId, data.Type)
 	if err != nil {
@@ -83,40 +124,12 @@ func NotifyUser(userId int, userEmail string, userSetting dto.UserSetting, data 
 
 	switch notifyType {
 	case dto.NotifyTypeEmail:
-		// 优先使用设置中的通知邮箱，如果为空则使用用户的默认邮箱
-		emailToUse := userSetting.NotificationEmail
-		if emailToUse == "" {
-			emailToUse = userEmail
-		}
-		if emailToUse == "" {
-			common.SysLog(common.LogText("user %d has no email, skip sending email", userId))
-			return nil
-		}
 		return sendEmailNotify(emailToUse, data)
 	case dto.NotifyTypeWebhook:
-		webhookURLStr := userSetting.WebhookUrl
-		if webhookURLStr == "" {
-			common.SysLog(common.LogText("user %d has no webhook url, skip sending webhook", userId))
-			return nil
-		}
-
-		// 获取 webhook secret
-		webhookSecret := userSetting.WebhookSecret
-		return SendWebhookNotify(webhookURLStr, webhookSecret, data)
+		return SendWebhookNotify(webhookURLStr, userSetting.WebhookSecret, data)
 	case dto.NotifyTypeBark:
-		barkURL := userSetting.BarkUrl
-		if barkURL == "" {
-			common.SysLog(common.LogText("user %d has no bark url, skip sending bark", userId))
-			return nil
-		}
 		return sendBarkNotify(barkURL, data)
 	case dto.NotifyTypeGotify:
-		gotifyUrl := userSetting.GotifyUrl
-		gotifyToken := userSetting.GotifyToken
-		if gotifyUrl == "" || gotifyToken == "" {
-			common.SysLog(common.LogText("user %d has no gotify url or token, skip sending gotify", userId))
-			return nil
-		}
 		return sendGotifyNotify(gotifyUrl, gotifyToken, userSetting.GotifyPriority, data)
 	}
 	return nil

@@ -323,11 +323,11 @@ func (openLuxAutoSalesHandler) Run(ctx context.Context, task *model.SystemTask, 
 						_, inGroups := catalog.Groups[group]
 						sourceRatio, hasRatio := catalog.Ratios[group]
 						if !inGroups || !hasRatio {
-							for modelName := range sale.Models {
-								removedSet[modelName] = true
-								candidateHiddenSet[modelName] = true
-							}
 							if ch.Status != common.ChannelStatusManuallyDisabled {
+								for modelName := range sale.Models {
+									removedSet[modelName] = true
+									candidateHiddenSet[modelName] = true
+								}
 								if model.UpdateChannelStatus(sale.ChannelID, "", common.ChannelStatusManuallyDisabled, "OpenLux group offline") {
 									disabledGroups = append(disabledGroups, group)
 								}
@@ -347,11 +347,11 @@ func (openLuxAutoSalesHandler) Run(ctx context.Context, task *model.SystemTask, 
 							break
 						}
 						if len(item.Models) == 0 {
-							for modelName := range sale.Models {
-								removedSet[modelName] = true
-								candidateHiddenSet[modelName] = true
-							}
 							if ch.Status != common.ChannelStatusManuallyDisabled {
+								for modelName := range sale.Models {
+									removedSet[modelName] = true
+									candidateHiddenSet[modelName] = true
+								}
 								if model.UpdateChannelStatus(sale.ChannelID, "", common.ChannelStatusManuallyDisabled, "OpenLux group has no supported models") {
 									disabledGroups = append(disabledGroups, group)
 								}

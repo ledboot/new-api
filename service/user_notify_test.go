@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -188,4 +190,95 @@ func TestChannelNoticesFollowEachAdministratorsSwitch(t *testing.T) {
 			"channel_test 通道测试完成",
 		},
 	}, received)
+}
+
+func TestDiscordWebhookFormattingAndUnconfiguredSkip(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		url  string
+		want bool
+	}{
+		{name: "discord.com webhook", url: "https://discord.com/api/webhooks/100001/fake-test-token", want: true},
+		{name: "discordapp.com trailing slash", url: "https://discordapp.com/api/webhooks/100001/fake-test-token/", want: true},
+		{name: "canary versioned webhook", url: "https://canary.discord.com/api/v10/webhooks/100001/fake-test-token", want: true},
+		{name: "slack compatibility endpoint", url: "https://discord.com/api/webhooks/100001/fake-test-token/slack", want: false},
+		{name: "github compatibility endpoint", url: "https://discord.com/api/webhooks/100001/fake-test-token/github", want: false},
+		{name: "generic webhook host", url: "https://example.com/api/webhooks/100001/fake-test-token", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isDiscordWebhookURL(tc.url))
+		})
+	}
+
+	previousCache, previousRedis := common.MemoryCacheEnabled, common.RedisEnabled
+	previousNotifyLimit := constant.NotifyLimitCount
+	previousClient, previousWorker, previousWorkerKey := httpClient, system_setting.WorkerUrl, system_setting.WorkerValidKey
+	fetch := system_setting.GetFetchSetting()
+	previousFetch := *fetch
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, common.RedisEnabled = previousCache, previousRedis
+		constant.NotifyLimitCount = previousNotifyLimit
+		httpClient, system_setting.WorkerUrl, system_setting.WorkerValidKey = previousClient, previousWorker, previousWorkerKey
+		*fetch = previousFetch
+	})
+
+	var (
+		mu       sync.Mutex
+		captured []WorkerRequest
+	)
+	workerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req WorkerRequest
+		if err := common.DecodeJson(r.Body, &req); err == nil {
+			mu.Lock()
+			captured = append(captured, req)
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(workerServer.Close)
+
+	common.MemoryCacheEnabled, common.RedisEnabled = false, false
+	constant.NotifyLimitCount = 100
+	httpClient = workerServer.Client()
+	system_setting.WorkerUrl = workerServer.URL
+	system_setting.WorkerValidKey = "test-worker-key"
+	fetch.EnableSSRFProtection = false
+
+	// Unconfigured destinations must skip without incrementing notifyLimitStore.
+	unconfiguredUserID := 910101
+	t.Cleanup(func() {
+		notifyLimitStore.Delete(fmt.Sprintf("%d:%s", unconfiguredUserID, "openlux_auto_sales"))
+		notifyLimitStore.Delete(fmt.Sprintf("%d:%s", 910102, "openlux_auto_sales"))
+	})
+	require.NoError(t, NotifyUser(unconfiguredUserID, "", dto.UserSetting{}, dto.NewNotify("openlux_auto_sales", "Title", "Body", nil)))
+	require.NoError(t, NotifyUser(unconfiguredUserID, "ignored@example.com", dto.UserSetting{NotifyType: dto.NotifyTypeWebhook}, dto.NewNotify("openlux_auto_sales", "Title", "Body", nil)))
+	_, limited := notifyLimitStore.Load(fmt.Sprintf("%d:%s", unconfiguredUserID, "openlux_auto_sales"))
+	assert.False(t, limited)
+
+	// Configured Discord webhook receives a valid Embed payload truncated to 4096 runes.
+	longContent := strings.Repeat("通", 4200)
+	err := NotifyUser(910102, "", dto.UserSetting{
+		NotifyType:    dto.NotifyTypeWebhook,
+		WebhookUrl:    "https://discord.com/api/webhooks/100001/fake-test-token",
+		WebhookSecret: "unused-secret",
+	}, dto.NewNotify("openlux_auto_sales", "OpenLux 自动同步与加价销售通知", longContent, nil))
+	require.NoError(t, err)
+
+	mu.Lock()
+	require.Len(t, captured, 1)
+	req := captured[0]
+	mu.Unlock()
+	assert.Equal(t, discordWebhookUserAgent, req.Headers["User-Agent"])
+	assert.Empty(t, req.Headers["Authorization"])
+
+	var payload discordWebhookPayload
+	require.NoError(t, common.Unmarshal(req.Body, &payload))
+	assert.Equal(t, []string{}, payload.AllowedMentions.Parse)
+	require.Len(t, payload.Embeds, 1)
+	assert.Equal(t, "OpenLux 自动同步与加价销售通知", payload.Embeds[0].Title)
+	assert.Equal(t, discordEmbedColorInfo, payload.Embeds[0].Color)
+	assert.Equal(t, discordMaxEmbedDescRune, utf8.RuneCountInString(payload.Embeds[0].Description))
+	assert.True(t, strings.HasSuffix(payload.Embeds[0].Description, "…"))
+	_, parseErr := time.Parse(time.RFC3339, payload.Embeds[0].Timestamp)
+	assert.NoError(t, parseErr)
 }
