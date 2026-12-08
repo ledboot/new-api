@@ -1385,7 +1385,7 @@ func TestOpenLuxAutoSalesConfiguration(t *testing.T) {
 	t.Setenv("OPENLUX_AUTO_SALES_MULTIPLIER", "")
 	t.Setenv("OPENLUX_AUTO_SALES_GROUP_FACTOR", "")
 	assert.True(t, handler.Enabled())
-	assert.Equal(t, 30*time.Minute, handler.Interval())
+	assert.Equal(t, 5*time.Minute, handler.Interval())
 	cfg := loadOpenLuxAutoSalesConfig()
 	assert.Equal(t, 2.0, cfg.RatioUnit)
 	assert.Equal(t, 1.0, cfg.Multiplier)
@@ -1395,7 +1395,7 @@ func TestOpenLuxAutoSalesConfiguration(t *testing.T) {
 	assert.False(t, handler.Enabled())
 	for _, minutes := range []string{"0", "-5", "10081"} {
 		t.Setenv("OPENLUX_AUTO_SALES_INTERVAL_MINUTES", minutes)
-		assert.Equal(t, 30*time.Minute, handler.Interval())
+		assert.Equal(t, 5*time.Minute, handler.Interval())
 	}
 	t.Setenv("OPENLUX_AUTO_SALES_INTERVAL_MINUTES", "15")
 	assert.Equal(t, 15*time.Minute, handler.Interval())
@@ -1626,7 +1626,7 @@ func TestOpenLuxAutoSalesDatabaseMatrix(t *testing.T) {
 			upstreamMu.Lock()
 			notices = []openLuxAnnouncementItem{
 				{
-					Content:     "通知：下架 gpt-5.5 及 Aistudio-Gemini-2 分组；上调 gemini-4-carbon 价格；新增 gpt-6.3-nova 与 claude-opus-5-6",
+					Content:     "通知：下架 gpt-5.5 及 Aistudio-Gemini-2 分组；上调 gemini-4-carbon 价格；新增 gpt-6.3-nova 与 claude-opus-5-6" + strings.Repeat("；补充详情说明", 60) + "【完整源通知尾部标记】",
 					PublishDate: "2026-12-02T08:00:00Z",
 					Type:        "success",
 				},
@@ -1671,6 +1671,9 @@ func TestOpenLuxAutoSalesDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, []string{"Aistudio-Gemini-2"}, res3.DisabledGroups)
 			assert.Equal(t, []string{"gemini-2.5-flash", "gpt-5.5"}, res3.HiddenModels)
 			assert.Equal(t, 1, res3.NewNoticesCount)
+			require.Len(t, res3.NewNotices, 1)
+			assert.True(t, strings.HasSuffix(res3.NewNotices[0].Content, "…"))
+			assert.Len(t, []rune(res3.NewNotices[0].Content), openLuxAutoSalesNoticePreviewRunes+1)
 			require.Len(t, res3.MissingKeyGroups, 2)
 			assert.Equal(t, openLuxMissingKeyGroup{Group: "Claude-Max-1", SourceGroupRatio: 0.44118, Models: []string{"claude-opus-5-6"}}, res3.MissingKeyGroups[0])
 			assert.Equal(t, openLuxMissingKeyGroup{Group: "Codex-New-1", SourceGroupRatio: 0.3, Models: []string{"gpt-6.3-nova"}}, res3.MissingKeyGroups[1])
@@ -1710,6 +1713,8 @@ func TestOpenLuxAutoSalesDatabaseMatrix(t *testing.T) {
 			sent := notifications[0]
 			notifyMu.Unlock()
 			assert.Equal(t, "OpenLux 自动同步与加价销售通知", sent.Title)
+			assert.True(t, strings.HasPrefix(sent.Content, "最新 OpenLux 系统通知：\n[2026-12-02 16:00] "))
+			assert.Contains(t, sent.Content, "【完整源通知尾部标记】")
 			assert.Contains(t, sent.Content, "Claude-Max-1")
 			assert.Contains(t, sent.Content, "Codex-New-1")
 			assert.Contains(t, sent.Content, "售价倍率 1 倍，原倍率×1.25")

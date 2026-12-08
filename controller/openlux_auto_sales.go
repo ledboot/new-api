@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	openLuxAutoSalesDefaultIntervalMinutes = 30
+	openLuxAutoSalesDefaultIntervalMinutes = 5
 	openLuxAutoSalesDefaultRatioUnit       = 2.0
 	openLuxAutoSalesDefaultMultiplier      = 1.0
 	openLuxAutoSalesDefaultGroupFactor     = 1.25
@@ -151,7 +151,7 @@ func fetchOpenLuxAnnouncements(ctx context.Context, pageSize int) ([]openLuxAnno
 	if err := fetchOpenLuxJSON(ctx, path, token, &envelope); err != nil {
 		return nil, err
 	}
-	if !envelope.Success || !envelope.Data.Enabled || len(envelope.Data.Items) == 0 {
+	if !envelope.Success || len(envelope.Data.Items) == 0 {
 		return nil, nil
 	}
 	items := make([]openLuxAnnouncementItem, 0, len(envelope.Data.Items))
@@ -871,8 +871,7 @@ func notifyOpenLuxAutoSalesWatchers(
 	takedownText := strings.Join(takedownLines, "\n")
 
 	var noticeBuilder strings.Builder
-	startNotice := max(len(newNotices)-5, 0)
-	for i, item := range newNotices[startNotice:] {
+	for i, item := range newNotices {
 		if i > 0 {
 			noticeBuilder.WriteString("\n\n")
 		}
@@ -881,7 +880,7 @@ func notifyOpenLuxAutoSalesWatchers(
 			noticeBuilder.WriteString(ts)
 			noticeBuilder.WriteString("] ")
 		}
-		noticeBuilder.WriteString(truncateNoticePreview(item.Content, openLuxAutoSalesNoticePreviewRunes))
+		noticeBuilder.WriteString(item.Content)
 	}
 	noticesText := noticeBuilder.String()
 
@@ -897,6 +896,11 @@ func notifyOpenLuxAutoSalesWatchers(
 
 	service.NotifyChannelWatchers(openLuxAutoSalesNotifyType, func(lang string) (string, string) {
 		var sections []string
+		if noticesText != "" {
+			sections = append(sections, i18n.Translate(lang, i18n.MsgOpenLuxAutoSalesNoticesSection, map[string]any{
+				"Items": noticesText,
+			}))
+		}
 		if missingText != "" {
 			sections = append(sections, i18n.Translate(lang, i18n.MsgOpenLuxAutoSalesMissingKeySection, map[string]any{
 				"Items": missingText,
@@ -913,11 +917,6 @@ func notifyOpenLuxAutoSalesWatchers(
 		if takedownText != "" {
 			sections = append(sections, i18n.Translate(lang, i18n.MsgOpenLuxAutoSalesTakedownSection, map[string]any{
 				"Items": takedownText,
-			}))
-		}
-		if noticesText != "" {
-			sections = append(sections, i18n.Translate(lang, i18n.MsgOpenLuxAutoSalesNoticesSection, map[string]any{
-				"Items": noticesText,
 			}))
 		}
 		return i18n.Translate(lang, i18n.MsgOpenLuxAutoSalesNotifySubject), strings.Join(sections, "\n\n")
